@@ -266,13 +266,21 @@ def build_embed(guild_id: int) -> discord.Embed:
 async def refresh_board(guild_id: int):
     b = get_board(guild_id)
     channel = bot.get_channel(b.channel_id) if b else None
+    if channel is None and b:
+        try:
+            channel = await bot.fetch_channel(b.channel_id)
+        except discord.HTTPException as exc:
+            print(f"[refresh_board] Could not fetch channel {b.channel_id}: {exc}")
+            return
     if channel is None:
         return
     try:
         msg = await channel.fetch_message(b.message_id)
         await msg.edit(embed=build_embed(guild_id), view=BoardView(logging_open=b.status == "active"))
     except discord.NotFound:
-        pass
+        print(f"[refresh_board] Scoreboard message {b.message_id} was not found")
+    except discord.HTTPException as exc:
+        print(f"[refresh_board] Could not edit scoreboard message {b.message_id}: {exc}")
 
 
 # ---------- logging ----------
