@@ -407,6 +407,9 @@ class BoardView(discord.ui.View):
     @discord.ui.button(label="My stats", style=discord.ButtonStyle.secondary, custom_id="pu:stats", row=1)
     async def stats(self, interaction, _):
         b = get_board(interaction.guild_id)
+        if not b:
+            await interaction.response.send_message("No challenge yet. Run `/pushups setup` first.", ephemeral=True)
+            return
         await interaction.response.send_message(embed=stats_embed(b, interaction.user), ephemeral=True)
 
     @discord.ui.button(label="Undo", style=discord.ButtonStyle.secondary, custom_id="pu:undo", row=1)
@@ -418,7 +421,12 @@ class BoardView(discord.ui.View):
         await refresh_board(interaction.guild_id)
 
 
-def stats_embed(b: Board, user: discord.abc.User) -> discord.Embed:
+def stats_embed(b: Board | None, user: discord.abc.User) -> discord.Embed:
+    if not b:
+        e = discord.Embed(title=f"{user.display_name}'s stats", color=COLOR)
+        e.description = "No challenge is active. Run `/pushups setup` first."
+        return e
+
     s = user_stats(b, user.id)
     daily, weekly, total_goal = s["goals"]
 
