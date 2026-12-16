@@ -3,6 +3,7 @@ buttons for logging, and personal daily / weekly / total goals."""
 import os
 import sqlite3
 from datetime import datetime, date, timedelta
+from zoneinfo import ZoneInfo
 
 import discord
 from discord import app_commands
@@ -12,9 +13,14 @@ from dotenv import load_dotenv
 load_dotenv()
 TOKEN = os.environ["DISCORD_TOKEN"]
 GUILD_ID = os.environ.get("GUILD_ID")
+CHALLENGE_TIMEZONE = ZoneInfo(os.environ.get("CHALLENGE_TIMEZONE", "UTC"))
 DB_PATH = os.path.join(os.path.dirname(__file__), "pushups.db")
 COLOR = 0xE8590C
 MEDALS = ["🥇", "🥈", "🥉"]
+
+
+def today() -> date:
+    return datetime.now(CHALLENGE_TIMEZONE).date()
 
 # ---------- storage ----------
 
@@ -54,7 +60,7 @@ _add_column("boards", "start_day", "TEXT")
 _add_column("boards", "length", "INTEGER")
 _add_column("boards", "announced", "INTEGER NOT NULL DEFAULT 0")
 _add_column("goals", "weekly", "INTEGER")
-db.execute("UPDATE boards SET start_day=COALESCE(start_day, ?), length=COALESCE(length, 30)", (date.today().isoformat(),))
+db.execute("UPDATE boards SET start_day=COALESCE(start_day, ?), length=COALESCE(length, 30)", (today().isoformat(),))
 db.commit()
 
 
@@ -68,7 +74,7 @@ class Board:
         self.end = self.start + timedelta(days=self.length - 1)
 
     def day_number(self) -> int:
-        return (date.today() - self.start).days + 1
+        return (today() - self.start).days + 1
 
     @property
     def status(self) -> str:
@@ -81,7 +87,7 @@ class Board:
 
     def week(self) -> tuple[int, date, date]:
         """(week number, first day, last day) of the current challenge week. Weeks count from the start date."""
-        d = min(max(date.today(), self.start), self.end)
+        d = min(max(today(), self.start), self.end)
         w = (d - self.start).days // 7
         first = self.start + timedelta(days=7 * w)
         return w + 1, first, min(first + timedelta(days=6), self.end)
@@ -114,7 +120,7 @@ def set_goals(guild_id: int, user_id: int, daily, weekly, total):
 def add_log(guild_id: int, user_id: int, amount: int):
     db.execute(
         "INSERT INTO logs (guild_id, user_id, amount, day, created_at) VALUES (?,?,?,?,?)",
-        (guild_id, user_id, amount, date.today().isoformat(), datetime.now().isoformat(timespec="seconds")),
+        (guild_id, user_id, amount, today().isoformat(), datetime.now(CHALLENGE_TIMEZONE).isoformat(timespec="seconds")),
     )
     db.commit()
 
@@ -141,7 +147,7 @@ def user_stats(b: Board, user_id: int) -> dict:
     _, wk_first, wk_last = b.week()
     daily, weekly, total_goal = get_goals(b.guild_id, user_id)
 
-    streak, d = 0, date.today()
+    streak, d = 0, today()
     if d.isoformat() not in per_day:  # today isn't over yet, so the streak can still continue from yesterday
         d -= timedelta(days=1)
     while d.isoformat() in per_day:
@@ -150,7 +156,7 @@ def user_stats(b: Board, user_id: int) -> dict:
 
     return {
         "total": sum(per_day.values()),
-        "today": per_day.get(date.today().isoformat(), 0),
+        "today": per_day.get(today().isoformat(), 0),
         "week": sum(n for day, n in per_day.items() if wk_first.isoformat() <= day <= wk_last.isoformat()),
         "best": max(per_day.values(), default=0),
         "streak": streak,
@@ -219,7 +225,7 @@ def build_embed(guild_id: int) -> discord.Embed:
     group_today = sum(s["today"] for _, s in rows)
 
     if b.status == "upcoming":
-        days_to_go = (b.start - date.today()).days
+        days_to_go = (b.start - today()).days
         header = f"⏳ Starts **{fmt_date(b.start)}** (in {days_to_go} day{'s' if days_to_go != 1 else ''}) · runs {b.length} days"
         days_elapsed = 0
     elif b.status == "ended":
@@ -259,7 +265,7 @@ def build_embed(guild_id: int) -> discord.Embed:
         "ended": "Thanks for taking part! 💪",
     }[b.status]
     embed.set_footer(text=footer)
-    embed.timestamp = datetime.now()
+    embed.timestamp = datetime.now(CHALLENGE_TIMEZONE)
     return embed
 
 
@@ -398,19 +404,39 @@ class BoardView(discord.ui.View):
 
     @discord.ui.button(label="Custom…", style=discord.ButtonStyle.success, custom_id="pu:custom")
     async def custom(self, interaction, _):
-        await interaction.response.send_modal(CustomAmount())
+        if interaction.response.is_done():
+            return
+        try:
+            await interaction.response.send_modal(CustomAmount())
+        except (discord.InteractionResponded, discord.NotFound, discord.HTTPException) as exc:
+            if not isinstance(exc, discord.InteractionResponded):
+                print(f"[Custom] Could not open modal: {exc}")
 
     @discord.ui.button(label="🎯 Goals", style=discord.ButtonStyle.success, custom_id="pu:goals", row=1)
     async def goals(self, interaction, _):
-        await interaction.response.send_modal(GoalModal(*get_goals(interaction.guild_id, interaction.user.id)))
+        if interaction.response.is_done():
+            return
+        try:
+            await interaction.response.send_modal(GoalModal(*get_goals(interaction.guild_id, interaction.user.id)))
+        except (discord.InteractionResponded, discord.NotFound, discord.HTTPException) as exc:
+            if not isinstance(exc, discord.InteractionResponded):
+                print(f"[Goals] Could not open modal: {exc}")
 
     @discord.ui.button(label="My stats", style=discord.ButtonStyle.secondary, custom_id="pu:stats", row=1)
     async def stats(self, interaction, _):
-        b = get_board(interaction.guild_id)
-        if not b:
-            await interaction.response.send_message("No challenge yet. Run `/pushups setup` first.", ephemeral=True)
+        if interaction.response.is_done():
             return
-        await interaction.response.send_message(embed=stats_embed(b, interaction.user), ephemeral=True)
+
+        b = get_board(interaction.guild_id)
+        try:
+            if not b:
+                await interaction.response.send_message("No challenge yet. Run `/pushups setup` first.", ephemeral=True)
+                return
+            await interaction.response.send_message(embed=stats_embed(b, interaction.user), ephemeral=True)
+        except discord.InteractionResponded:
+            pass
+        except (discord.NotFound, discord.HTTPException) as exc:
+            print(f"[My stats] Could not respond to interaction: {exc}")
 
     @discord.ui.button(label="Undo", style=discord.ButtonStyle.secondary, custom_id="pu:undo", row=1)
     async def undo(self, interaction, _):
@@ -466,14 +492,14 @@ def final_results_text(b: Board) -> str:
 _last_refresh: dict[int, date] = {}
 
 
-@tasks.loop(minutes=10)
+@tasks.loop(minutes=1)
 async def daily_tick():
-    """Roll the scoreboard over at midnight and post final results once the challenge ends."""
+    """Refresh shortly after challenge-timezone midnight and post final results."""
     for (guild_id,) in db.execute("SELECT guild_id FROM boards").fetchall():
         b = get_board(guild_id)
-        if _last_refresh.get(guild_id) != date.today():
+        if _last_refresh.get(guild_id) != today():
             await refresh_board(guild_id)
-            _last_refresh[guild_id] = date.today()
+            _last_refresh[guild_id] = today()
         if b.status == "ended" and not b.announced:
             channel = bot.get_channel(b.channel_id)
             if channel:
@@ -522,7 +548,7 @@ async def setup(interaction: discord.Interaction, title: str | None = None,
                 days: app_commands.Range[int, 1, 365] | None = None, start: str | None = None):
     old = get_board(interaction.guild_id)
     try:
-        start_day = date.fromisoformat(start) if start else (old.start if old else date.today())
+        start_day = date.fromisoformat(start) if start else (old.start if old else today())
     except ValueError:
         return await interaction.response.send_message("Start date must look like 2027-01-01.", ephemeral=True)
     # running setup again just re-posts the board; anything not given keeps its old value

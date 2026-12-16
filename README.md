@@ -17,6 +17,9 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 ```
 Tip: put your server ID in `GUILD_ID` so the slash commands show up right away
 (right-click the server icon → Copy Server ID, with Developer Mode on).
+Set `CHALLENGE_TIMEZONE` in `.env` to the challenge's IANA timezone, for example
+`CHALLENGE_TIMEZONE=America/New_York`. It defaults to `UTC`, so the host machine's timezone
+does not affect when challenge days change.
 
 ## 3. Use it
 - `/pushups setup title:"January Challenge" days:30 start:2027-01-05`: starts the challenge and posts and pins the
@@ -36,7 +39,8 @@ Shows the challenge day (e.g. "Day 12 of 30"), days left, the group total, and e
 toward their goals, and how many days they've hit their daily goal. Logging opens on day 1 and closes after the last day.
 At the end the bot posts the final standings in the channel.
 
-Days follow the clock of the computer running the bot.
+Challenge days and logging follow `CHALLENGE_TIMEZONE`. The scoreboard's button state refreshes
+within about one minute after midnight in that timezone.
 
 ## Keeping it online
 The bot only works while `bot.py` is running. Options: leave it running on a PC that's always on,
