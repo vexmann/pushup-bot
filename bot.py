@@ -202,9 +202,25 @@ def fmt_date(d: date) -> str:
     return f"{d:%b} {d.day}"
 
 
-def person_lines(rank: str, uid: int, s: dict, status: str, days_elapsed: int) -> str:
+async def participant_name(guild_id: int, user_id: int) -> str:
+    guild = bot.get_guild(guild_id)
+    member = guild.get_member(user_id) if guild else None
+    if member:
+        return member.display_name
+    if guild:
+        try:
+            return (await guild.fetch_member(user_id)).display_name
+        except discord.HTTPException:
+            pass
+    user = bot.get_user(user_id)
+    if user:
+        return getattr(user, "global_name", None) or user.name
+    return f"User {user_id}"
+
+
+def person_lines(rank: str, name: str, s: dict, status: str, days_elapsed: int) -> str:
     daily, weekly, total_goal = s["goals"]
-    head = f"{rank} <@{uid}> — **{s['total']:,}**"
+    head = f"{rank} {name} — **{s['total']:,}**"
     if total_goal:
         head += f" / {total_goal:,}" + (" ✅" if s["total"] >= total_goal else "")
     lines = [head]
@@ -223,7 +239,7 @@ def person_lines(rank: str, uid: int, s: dict, status: str, days_elapsed: int) -
     return "\n".join(lines)
 
 
-def build_embeds(guild_id: int) -> list[discord.Embed]:
+async def build_embeds(guild_id: int) -> list[discord.Embed]:
     b = get_board(guild_id)
     embed = discord.Embed(title=f"💪 {b.title}", color=COLOR)
     rows = standings(b)
@@ -272,7 +288,8 @@ def build_embeds(guild_id: int) -> list[discord.Embed]:
     for i, (uid, stats) in enumerate(rows):
         if i == 3:
             fields.append(("Rest of the board", "\u200b"))
-        lines = person_lines(MEDALS[i] if i < 3 else f"`{i + 1:>2}.`", uid, stats, b.status, days_elapsed).splitlines()
+        name = await participant_name(guild_id, uid)
+        lines = person_lines(MEDALS[i] if i < 3 else f"`{i + 1:>2}.`", name, stats, b.status, days_elapsed).splitlines()
         fields.append((lines[0], "\n".join(lines[1:]) or "\u200b"))
 
     for name, value in fields:
@@ -295,7 +312,7 @@ async def refresh_board(guild_id: int):
         return
     posted = []
     try:
-        for index, embed in enumerate(build_embeds(guild_id)):
+        for index, embed in enumerate(await build_embeds(guild_id)):
             view = BoardView(logging_open=b.status == "active") if index == 0 else None
             posted.append(await channel.send(embed=embed, view=view))
     except discord.HTTPException as exc:
