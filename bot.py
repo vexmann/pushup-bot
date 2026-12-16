@@ -281,12 +281,17 @@ async def refresh_board(guild_id: int):
     if channel is None:
         return
     try:
-        msg = await channel.fetch_message(b.message_id)
-        await msg.edit(embed=build_embed(guild_id), view=BoardView(logging_open=b.status == "active"))
-    except discord.NotFound:
-        print(f"[refresh_board] Scoreboard message {b.message_id} was not found")
+        msg = await channel.send(embed=build_embed(guild_id), view=BoardView(logging_open=b.status == "active"))
+        db.execute("UPDATE boards SET message_id=? WHERE guild_id=?", (msg.id, guild_id))
+        db.commit()
+        if b.message_id:
+            try:
+                previous = await channel.fetch_message(b.message_id)
+                await previous.delete()
+            except discord.NotFound:
+                pass
     except discord.HTTPException as exc:
-        print(f"[refresh_board] Could not edit scoreboard message {b.message_id}: {exc}")
+        print(f"[refresh_board] Could not replace scoreboard message {b.message_id}: {exc}")
 
 
 # ---------- logging ----------
@@ -557,21 +562,19 @@ async def setup(interaction: discord.Interaction, title: str | None = None,
     announced = old.announced if old and old.start == start_day and old.length == days else 0
 
     await interaction.response.send_message("Scoreboard posted 👇", ephemeral=True)
-    msg = await interaction.channel.send(embed=discord.Embed(title="Setting up…"), view=BoardView())
     db.execute(
         "INSERT OR REPLACE INTO boards (guild_id, channel_id, message_id, title, start_day, length, announced) "
         "VALUES (?,?,?,?,?,?,?)",
-        (interaction.guild_id, interaction.channel_id, msg.id, title, start_day.isoformat(), days, announced),
+        (interaction.guild_id, interaction.channel_id, old.message_id if old else 0,
+         title, start_day.isoformat(), days, announced),
     )
     db.commit()
     await refresh_board(interaction.guild_id)
-    try:
-        await msg.pin()
-    except discord.HTTPException:
-        pass
-    if old and old.message_id != msg.id:  # remove the previous board so there's only one
+    if old and old.channel_id != interaction.channel_id:
         try:
-            await (await bot.get_channel(old.channel_id).fetch_message(old.message_id)).delete()
+            previous_channel = bot.get_channel(old.channel_id) or await bot.fetch_channel(old.channel_id)
+            previous = await previous_channel.fetch_message(old.message_id)
+            await previous.delete()
         except (discord.HTTPException, AttributeError):
             pass
 
@@ -616,7 +619,6 @@ async def reset(interaction: discord.Interaction, confirm: bool = False):
             channel = bot.get_channel(b.channel_id)
             if channel:
                 msg = await channel.fetch_message(b.message_id)
-                await msg.unpin()
                 await msg.delete()
         except (discord.HTTPException, discord.NotFound, AttributeError):
             pass

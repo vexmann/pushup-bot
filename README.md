@@ -6,7 +6,7 @@ A live scoreboard in your Discord channel. Log push-ups with buttons; the leader
 1. Go to https://discord.com/developers/applications and click **New Application**.
 2. **Bot** tab → **Reset Token** → copy the token.
 3. **OAuth2 → URL Generator**: tick `bot` + `applications.commands`. Under bot permissions, tick
-   *Send Messages*, *Embed Links*, *Read Message History*, *Pin Messages* (or *Manage Messages* if you don't see Pin Messages).
+  *Send Messages*, *Embed Links* and *Read Message History*.
    Open the generated URL and add the bot to your server.
 
 ## 2. Run it
@@ -22,11 +22,11 @@ Set `CHALLENGE_TIMEZONE` in `.env` to the challenge's IANA timezone, for example
 does not affect when challenge days change.
 
 ## 3. Use it
-- `/pushups setup title:"January Challenge" days:30 start:2027-01-05`: starts the challenge and posts and pins the
+- `/pushups setup title:"January Challenge" days:30 start:2027-01-05`: starts the challenge and posts the
   scoreboard in the current channel. All options are optional: the default is 30 days starting today. Running it
-  again re-posts the board and keeps the settings you leave out.
+  again replaces the previous scoreboard and keeps the settings you leave out.
 - Buttons: **+10 / +25 / +50 / Custom…** to log · **🎯 Goals · My stats · Undo**
-- `/pushups log amount:40` · `/pushups stats @friend` · `/pushups reset confirm:True` (deletes the challenge, logs, goals, and pinned scoreboard)
+- `/pushups log amount:40` · `/pushups stats @friend` · `/pushups reset confirm:True` (deletes the challenge, logs, goals, and scoreboard)
 
 ### Goals (personal)
 Everyone sets and edits their own **daily**, **weekly** and **total** goals with the 🎯 Goals button,
@@ -36,7 +36,8 @@ The bot gives a public shout-out when someone hits one of their goals.
 
 ### Scoreboard
 Shows the challenge day (e.g. "Day 12 of 30"), days left, the group total, and each person's total, progress
-toward their goals, and how many days they've hit their daily goal. Logging opens on day 1 and closes after the last day.
+toward their goals, and how many days they've hit their daily goal. Each update posts a new scoreboard and deletes
+the previous one. Logging opens on day 1 and closes after the last day.
 At the end the bot posts the final standings in the channel.
 
 Challenge days and logging follow `CHALLENGE_TIMEZONE`. The scoreboard's button state refreshes
