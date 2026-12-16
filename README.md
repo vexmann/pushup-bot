@@ -36,8 +36,10 @@ The bot gives a public shout-out when someone hits one of their goals.
 
 ### Scoreboard
 Shows the challenge day (e.g. "Day 12 of 30"), days left, the group total, and each person's total, progress
-toward their goals, and how many days they've hit their daily goal. Each update posts a new scoreboard and deletes
-the previous one. Logging opens on day 1 and closes after the last day.
+toward their goals, and how many days they've hit their daily goal. Everyone who has logged during the challenge
+or opened/saved goals is listed, including people with zero push-ups. The top three are separated from the rest;
+large scoreboards continue in additional messages. Each update posts a new scoreboard and deletes the previous one.
+Logging opens on day 1 and closes after the last day.
 At the end the bot posts the final standings in the channel.
 
 Challenge days and logging follow `CHALLENGE_TIMEZONE`. The scoreboard's button state refreshes

@@ -59,6 +59,7 @@ def _add_column(table: str, column: str, decl: str):
 _add_column("boards", "start_day", "TEXT")
 _add_column("boards", "length", "INTEGER")
 _add_column("boards", "announced", "INTEGER NOT NULL DEFAULT 0")
+_add_column("boards", "message_ids", "TEXT NOT NULL DEFAULT ''")
 _add_column("goals", "weekly", "INTEGER")
 db.execute("UPDATE boards SET start_day=COALESCE(start_day, ?), length=COALESCE(length, 30)", (today().isoformat(),))
 db.commit()
@@ -69,9 +70,14 @@ class Board:
 
     def __init__(self, row):
         (self.guild_id, self.channel_id, self.message_id, self.title,
-         start, self.length, self.announced) = row
+         start, self.length, self.announced, message_ids) = row
+        self.extra_message_ids = [int(value) for value in message_ids.split(",") if value]
         self.start = date.fromisoformat(start)
         self.end = self.start + timedelta(days=self.length - 1)
+
+    @property
+    def message_ids(self) -> list[int]:
+        return ([self.message_id] if self.message_id else []) + self.extra_message_ids
 
     def day_number(self) -> int:
         return (today() - self.start).days + 1
@@ -95,7 +101,7 @@ class Board:
 
 def get_board(guild_id: int) -> Board | None:
     row = db.execute(
-        "SELECT guild_id, channel_id, message_id, title, start_day, length, announced "
+        "SELECT guild_id, channel_id, message_id, title, start_day, length, announced, message_ids "
         "FROM boards WHERE guild_id=?", (guild_id,)
     ).fetchone()
     return Board(row) if row else None
@@ -170,7 +176,7 @@ def participants(b: Board) -> list[int]:
     """Everyone who logged during the challenge or has set a goal."""
     rows = db.execute(
         "SELECT user_id FROM logs WHERE guild_id=? AND day BETWEEN ? AND ? "
-        "UNION SELECT user_id FROM goals WHERE guild_id=? AND COALESCE(daily, weekly, total) IS NOT NULL",
+        "UNION SELECT user_id FROM goals WHERE guild_id=?",
         (b.guild_id, b.start.isoformat(), b.end.isoformat(), b.guild_id),
     ).fetchall()
     return [r[0] for r in rows]
@@ -217,7 +223,7 @@ def person_lines(rank: str, uid: int, s: dict, status: str, days_elapsed: int) -
     return "\n".join(lines)
 
 
-def build_embed(guild_id: int) -> discord.Embed:
+def build_embeds(guild_id: int) -> list[discord.Embed]:
     b = get_board(guild_id)
     embed = discord.Embed(title=f"💪 {b.title}", color=COLOR)
     rows = standings(b)
@@ -243,30 +249,37 @@ def build_embed(guild_id: int) -> discord.Embed:
         days_elapsed = n
 
     desc = [header, "", f"**Group total:** {group_total:,}" + (f"   ·   **Today:** {group_today:,}" if b.status == "active" else "")]
-    embed.description = "\n".join(desc)
-
-    if not rows:
-        embed.add_field(name="Scoreboard", value="Nobody's on the board yet. Set your goals with 🎯 and start logging!", inline=False)
-    else:
-        # embed fields hold max 1024 characters, so split the scoreboard across several
-        chunk, name = "", "Scoreboard"
-        for i, (uid, s) in enumerate(rows[:20]):
-            rank = MEDALS[i] if i < 3 else f"`{i + 1:>2}.`"
-            entry = person_lines(rank, uid, s, b.status, days_elapsed) + "\n\n"
-            if len(chunk) + len(entry) > 1024:
-                embed.add_field(name=name, value=chunk.strip(), inline=False)
-                chunk, name = "", "​"
-            chunk += entry
-        embed.add_field(name=name, value=chunk.strip(), inline=False)
-
     footer = {
         "active": "Tap a button to log push-ups · 🎯 Goals sets your own daily, weekly and total targets",
         "upcoming": "Set your goals with 🎯 now · logging opens on day 1",
         "ended": "Thanks for taking part! 💪",
     }[b.status]
-    embed.set_footer(text=footer)
-    embed.timestamp = datetime.now(CHALLENGE_TIMEZONE)
-    return embed
+
+    def new_embed() -> discord.Embed:
+        page = discord.Embed(title=f"💪 {b.title}", description="\n".join(desc), color=COLOR)
+        page.set_footer(text=footer)
+        page.timestamp = datetime.now(CHALLENGE_TIMEZONE)
+        embeds.append(page)
+        return page
+
+    embeds = []
+    page = new_embed()
+    if not rows:
+        page.add_field(name="Scoreboard", value="Nobody's on the board yet. Set your goals with 🎯 and start logging!", inline=False)
+        return embeds
+
+    fields = []
+    for i, (uid, stats) in enumerate(rows):
+        if i == 3:
+            fields.append(("Rest of the board", "\u200b"))
+        lines = person_lines(MEDALS[i] if i < 3 else f"`{i + 1:>2}.`", uid, stats, b.status, days_elapsed).splitlines()
+        fields.append((lines[0], "\n".join(lines[1:]) or "\u200b"))
+
+    for name, value in fields:
+        if len(page.fields) >= 25 or len(page) + len(name) + len(value) > 5800:
+            page = new_embed()
+        page.add_field(name=name, value=value, inline=False)
+    return embeds
 
 
 async def refresh_board(guild_id: int):
@@ -280,18 +293,43 @@ async def refresh_board(guild_id: int):
             return
     if channel is None:
         return
+    posted = []
     try:
-        msg = await channel.send(embed=build_embed(guild_id), view=BoardView(logging_open=b.status == "active"))
-        db.execute("UPDATE boards SET message_id=? WHERE guild_id=?", (msg.id, guild_id))
-        db.commit()
-        if b.message_id:
-            try:
-                previous = await channel.fetch_message(b.message_id)
-                await previous.delete()
-            except discord.NotFound:
-                pass
+        for index, embed in enumerate(build_embeds(guild_id)):
+            view = BoardView(logging_open=b.status == "active") if index == 0 else None
+            posted.append(await channel.send(embed=embed, view=view))
     except discord.HTTPException as exc:
+        for msg in posted:
+            try:
+                await msg.delete()
+            except discord.HTTPException:
+                pass
         print(f"[refresh_board] Could not replace scoreboard message {b.message_id}: {exc}")
+        return
+
+    try:
+        new_ids = [msg.id for msg in posted]
+        db.execute(
+            "UPDATE boards SET message_id=?, message_ids=? WHERE guild_id=?",
+            (new_ids[0], ",".join(str(message_id) for message_id in new_ids[1:]), guild_id),
+        )
+        db.commit()
+    except sqlite3.Error as exc:
+        for msg in posted:
+            try:
+                await msg.delete()
+            except discord.HTTPException:
+                pass
+        print(f"[refresh_board] Could not save replacement scoreboard IDs: {exc}")
+        return
+
+    for previous_id in b.message_ids:
+        try:
+            await (await channel.fetch_message(previous_id)).delete()
+        except discord.NotFound:
+            pass
+        except discord.HTTPException as exc:
+            print(f"[refresh_board] Could not delete old scoreboard message {previous_id}: {exc}")
 
 
 # ---------- logging ----------
@@ -563,20 +601,28 @@ async def setup(interaction: discord.Interaction, title: str | None = None,
 
     await interaction.response.send_message("Scoreboard posted 👇", ephemeral=True)
     db.execute(
-        "INSERT OR REPLACE INTO boards (guild_id, channel_id, message_id, title, start_day, length, announced) "
-        "VALUES (?,?,?,?,?,?,?)",
+        "INSERT OR REPLACE INTO boards "
+        "(guild_id, channel_id, message_id, title, start_day, length, announced, message_ids) "
+        "VALUES (?,?,?,?,?,?,?,?)",
         (interaction.guild_id, interaction.channel_id, old.message_id if old else 0,
-         title, start_day.isoformat(), days, announced),
+         title, start_day.isoformat(), days, announced,
+         ",".join(str(message_id) for message_id in old.extra_message_ids) if old else ""),
     )
     db.commit()
     await refresh_board(interaction.guild_id)
     if old and old.channel_id != interaction.channel_id:
         try:
             previous_channel = bot.get_channel(old.channel_id) or await bot.fetch_channel(old.channel_id)
-            previous = await previous_channel.fetch_message(old.message_id)
-            await previous.delete()
-        except (discord.HTTPException, AttributeError):
-            pass
+        except discord.HTTPException:
+            previous_channel = None
+        if previous_channel:
+            for previous_id in old.message_ids:
+                try:
+                    await (await previous_channel.fetch_message(previous_id)).delete()
+                except discord.NotFound:
+                    pass
+                except discord.HTTPException:
+                    pass
 
 
 @group.command(name="log", description="Log push-ups")
@@ -617,11 +663,14 @@ async def reset(interaction: discord.Interaction, confirm: bool = False):
     if b:
         try:
             channel = bot.get_channel(b.channel_id)
-            if channel:
-                msg = await channel.fetch_message(b.message_id)
-                await msg.delete()
-        except (discord.HTTPException, discord.NotFound, AttributeError):
-            pass
+        except AttributeError:
+            channel = None
+        if channel:
+            for message_id in b.message_ids:
+                try:
+                    await (await channel.fetch_message(message_id)).delete()
+                except (discord.HTTPException, discord.NotFound):
+                    pass
 
     db.execute("DELETE FROM logs WHERE guild_id=?", (interaction.guild_id,))
     db.execute("DELETE FROM goals WHERE guild_id=?", (interaction.guild_id,))
