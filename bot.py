@@ -1,7 +1,10 @@
 """Push-up challenge bot: a fixed-length challenge (default 30 days) with a live scoreboard,
 buttons for logging, and personal daily / weekly / total goals."""
+import asyncio
 import os
 import sqlite3
+import threading
+import time
 from datetime import datetime, date, timedelta
 from zoneinfo import ZoneInfo
 
@@ -568,10 +571,40 @@ async def daily_tick():
                 db.commit()
 
 
+# ---------- watchdog ----------
+# On a phone the bot can end up stuck: disconnected for good, or with its event loop frozen.
+# The watchdog exits the process in that case so run.sh can start it fresh.
+
+WATCHDOG_LIMIT = 300  # seconds
+_disconnected_since: float | None = None
+_last_loop_beat = time.monotonic()
+
+
+async def _loop_heartbeat():
+    global _last_loop_beat
+    while True:
+        _last_loop_beat = time.monotonic()
+        await asyncio.sleep(30)
+
+
+def _watchdog_thread():
+    while True:
+        time.sleep(30)
+        now = time.monotonic()
+        if now - _last_loop_beat > WATCHDOG_LIMIT:
+            print("Watchdog: bot has been frozen for over 5 minutes, exiting so it can restart", flush=True)
+            os._exit(1)
+        if _disconnected_since is not None and now - _disconnected_since > WATCHDOG_LIMIT:
+            print("Watchdog: disconnected from Discord for over 5 minutes, exiting so it can restart", flush=True)
+            os._exit(1)
+
+
 # ---------- bot & slash commands ----------
 
 class PushupBot(commands.Bot):
     async def setup_hook(self):
+        asyncio.create_task(_loop_heartbeat())
+        threading.Thread(target=_watchdog_thread, daemon=True).start()
         self.add_view(BoardView())  # re-attach button handlers to existing scoreboards
         if GUILD_ID:
             guild = discord.Object(id=int(GUILD_ID))
@@ -588,6 +621,25 @@ group = app_commands.Group(name="pushups", description="Push-up challenge")
 @daily_tick.before_loop
 async def _wait_for_login():
     await bot.wait_until_ready()
+
+
+@bot.event
+async def on_disconnect():
+    global _disconnected_since
+    if _disconnected_since is None:
+        _disconnected_since = time.monotonic()
+
+
+@bot.event
+async def on_connect():
+    global _disconnected_since
+    _disconnected_since = None
+
+
+@bot.event
+async def on_resumed():
+    global _disconnected_since
+    _disconnected_since = None
 
 
 @bot.event
